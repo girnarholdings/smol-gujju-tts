@@ -2,6 +2,7 @@
 including auxiliary Gujarati phoneme classifiers (ear & segment) and progressive integer quantization.
 """
 
+import argparse
 import time
 from pathlib import Path
 
@@ -320,12 +321,17 @@ def train_acoustic(x, context, data, med_dur):
 
 
 def main():
-    with np.load(BUILD / "labels.npz") as saved:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--voice", choices=["female", "male"], default="female")
+    args = parser.parse_args()
+    build_dir = BUILD / "male" if args.voice == "male" else BUILD
+
+    with np.load(build_dir / "labels.npz") as saved:
         data = dict(saved)
     med_f0 = float(data["med_f0"])
     std_f0 = float(data["std_f0"])
     med_dur = float(data["med_dur"])
-    print(f"Loaded {len(data['phones'])} aligned Gujarati phones (med_f0={med_f0:.1f}Hz, med_dur={med_dur:.1f}fr)")
+    print(f"[{args.voice}] Loaded {len(data['phones'])} aligned Gujarati phones (med_f0={med_f0:.1f}Hz, med_dur={med_dur:.1f}fr)")
 
     x, context = build_prosody_features(data)
     print("Training prosody network H...", flush=True)
@@ -335,7 +341,7 @@ def main():
     A, U, O, spec_bias, scales = train_acoustic(x, context, data, med_dur)
 
     np.savez(
-        BUILD / "weights.npz",
+        build_dir / "weights.npz",
         A=A,
         U=U,
         O=O,
@@ -347,7 +353,7 @@ def main():
         med_dur=np.array(med_dur, np.float32),
     )
     total_w = A.size + U.size + O.size + H.size
-    print(f"Saved build/weights.npz | total weights = {total_w} (A={A.shape}, U={U.shape}, O={O.shape}, H={H.shape})")
+    print(f"Saved {build_dir / 'weights.npz'} | total weights = {total_w} (A={A.shape}, U={U.shape}, O={O.shape}, H={H.shape})")
 
 
 if __name__ == "__main__":

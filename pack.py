@@ -1,5 +1,6 @@
 """Pack trained Gujarati weights into a single zero-import Python file: smol_gujju_tts.py."""
 
+import argparse
 import ast
 from pathlib import Path
 
@@ -234,7 +235,7 @@ def phrase(ws,punc):
       v,x,rms = spectrum(P[c],t,s,predict(l,c,r,b,e,s,d,t*2-1))
       rms *= .92+.12*(1j**(i*.029)).imag**2
       rms *= (1-.12*weak+.05*pitch[i]+.06*s)
-      yield min(360,max(105,f)),v,x,rms*(1-.50*max(0,1-left/28)**2)
+      yield min(__F0_HI__,max(__F0_LO__,f)),v,x,rms*(1-.50*max(0,1-left/28)**2)
       i += 1
 
 def frames(text):
@@ -340,13 +341,23 @@ if __name__=="__main__":
 
 
 def main():
-    with np.load(BUILD / "weights.npz") as saved:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--voice", choices=["female", "male"], default="female")
+    args = parser.parse_args()
+
+    build_dir = BUILD / "male" if args.voice == "male" else BUILD
+    out_path = ROOT / ("smol_gujju_tts_male.py" if args.voice == "male" else "smol_gujju_tts.py")
+
+    with np.load(build_dir / "weights.npz") as saved:
         weights = [saved[k] for k in "AUOH"]
         spec_bias = [round(float(x), 3) for x in saved["spec_bias"]]
         scales = [round(float(x), 5) for x in saved["scales"]]
         med_f0 = round(float(saved["med_f0"]), 1)
         std_f0 = round(float(saved["std_f0"]), 1)
         med_dur = round(float(saved["med_dur"]), 2)
+
+    f0_lo = max(65, round(med_f0 - 65))
+    f0_hi = min(360, round(med_f0 + 130))
 
     assignment = encode_rans(weights)
     code = (
@@ -356,14 +367,17 @@ def main():
         .replace("__MED_F0__", str(med_f0))
         .replace("__F0_SCALE__", str(std_f0))
         .replace("__MED_DUR__", str(med_dur))
+        .replace("__F0_LO__", str(f0_lo))
+        .replace("__F0_HI__", str(f0_hi))
     )
+    if args.voice == "male":
+        code = code.replace('name = "gujju_voice"', 'name = "gujju_male_voice"')
 
     # Verify zero imports via AST!
     tree = ast.parse(code)
     for node in ast.walk(tree):
         assert not isinstance(node, (ast.Import, ast.ImportFrom)), f"Found import: {node}"
 
-    out_path = ROOT / "smol_gujju_tts.py"
     out_path.write_text(code, encoding="utf-8")
 
     # Verify lossless rANS round-trip!
@@ -373,7 +387,7 @@ def main():
         np.testing.assert_array_equal(np.array(got, dtype=np.int8), exp)
 
     size_b = out_path.stat().st_size
-    print(f"Packed {out_path} ({size_b} bytes = {size_b/1024:.2f} KiB) — zero imports verified, lossless rANS verified!")
+    print(f"Packed {out_path} ({size_b} bytes = {size_b/1024:.2f} KiB, F0={med_f0}Hz [{f0_lo}..{f0_hi}]) — zero imports & lossless rANS verified!")
 
 
 if __name__ == "__main__":

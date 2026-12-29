@@ -61,10 +61,12 @@ MEL_FB = _mel_filterbank()
 HALF_SINE = np.sin(np.pi * np.arange(NFFT) / NFFT).astype(np.float64)
 HANN_WIN = np.hanning(NFFT).astype(np.float64)
 
-# Cepstral lifter for smooth pitch-free vocal tract spectral envelope
-# At 16 kHz, female pitch period is ~60-90 samples (180-270 Hz); lifter cutoff at quefrency ~26 cleanly separates source/filter
 _Q = np.arange(NFFT // 2 + 1)
-LIFTER = np.where(_Q <= 28, 1.0, np.where(_Q <= 42, 0.5 * (1 + np.cos(np.pi * (_Q - 28) / 14.0)), 0.0))
+
+def make_lifter(lo, hi):
+    return np.where(_Q <= lo, 1.0, np.where(_Q <= hi, 0.5 * (1 + np.cos(np.pi * (_Q - lo) / (hi - lo))), 0.0))
+
+LIFTER = make_lifter(28, 42)
 
 
 def load_wav_16k(audio_bytes):
@@ -83,7 +85,7 @@ def load_wav_16k(audio_bytes):
     return np.clip(y, -0.99, 0.99).astype(np.float32)
 
 
-def extract_features(y):
+def extract_features(y, voice="female"):
     """Extract per-5ms-frame:
       spec40: [T, 40] log2 vocal-tract spectral envelope calibrated to small-tts filter_frame
       f0:     [T] Hz (interpolated smoothly across unvoiced regions)
@@ -154,8 +156,9 @@ def extract_features(y):
     ac0 = ac[:, 0:1] + 1e-10
     nac = ac[:, :260] / ac0  # lags 0..259 -> down to 62 Hz
 
-    # Female studio speaker range: 115 Hz .. 380 Hz -> lags 42 .. 139
-    lag_lo, lag_hi = 42, 140
+    # Speaker F0 lag bounds: female 115..380 Hz (42..140), male 65..235 Hz (68..246)
+    lag_lo, lag_hi = (68, 246) if voice == "male" else (42, 140)
+    default_f0 = 130.0 if voice == "male" else 210.0
     sub = nac[:, lag_lo:lag_hi]
     best_off = np.argmax(sub, axis=1)
     best_val = sub[np.arange(n_frames), best_off]
@@ -189,7 +192,7 @@ def extract_features(y):
         f0 = np.interp(np.arange(n_frames), vi, v_f0)
         f0 = gaussian_filter1d(f0, 2.5).astype(np.float32)
     else:
-        f0 = np.full(n_frames, 210.0, dtype=np.float32)
+        f0 = np.full(n_frames, default_f0, dtype=np.float32)
 
     return spec40, f0, voiced, mfcc39
 
@@ -205,7 +208,7 @@ def vocode_resynth(spec40, f0, voiced):
     out = bytearray()
     n = len(spec40)
     for idx in range(n):
-        f = float(np.clip(f0[idx], 100.0, 380.0))
+        f = float(np.clip(f0[idx], 60.0, 380.0))
         v = float(np.clip(voiced[idx], 0.0, 1.0))
         x = spec40[idx].tolist()
         r = 1.0
@@ -237,13 +240,28 @@ def vocode_resynth(spec40, f0, voiced):
 
 
 def main():
+    import argparse
+    global BUILD_DIR, LIFTER
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("max_utts", nargs="?", type=int, default=750)
+    parser.add_argument("--voice", choices=["female", "male"], default="female")
+    args = parser.parse_args()
+
+    voice = args.voice
+    max_utts = args.max_utts
+    target_gender = 1 if voice == "male" else 0
+    if voice == "male":
+        BUILD_DIR = ROOT / "build" / "male"
+        LIFTER = make_lifter(36, 52)  # male pitch period ~110-160 samples -> sharper formants
+    else:
+        BUILD_DIR = ROOT / "build"
+        LIFTER = make_lifter(28, 42)
+
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     shards = sorted(DATA_DIR.glob("train-*.parquet"))
     if not shards:
         raise SystemExit("No parquet shards found in data/")
-
-    max_utts = int(sys.argv[1]) if len(sys.argv) > 1 else 750
-    target_gender = 0  # female studio voice
 
     records = []
     t0 = time.perf_counter()
@@ -262,11 +280,8 @@ def main():
             text = (text or "").strip()
             if not text or len(text) < 12 or len(text) > 220:
                 continue
-            # Build phrases & phones
-            ph_list = []
-            # Build HMM token sequence: [0, word1_phones, -1, word2_phones, ..., 0]
             hmm_tokens = [0]
-            token_meta = [None]  # maps hmm token index -> (phrase_local_info) or None for sil/sp
+            token_meta = [None]
             all_phrases = list(phrases(text))
             if not all_phrases:
                 continue
@@ -280,12 +295,11 @@ def main():
                 for local_i, tup in enumerate(ps):
                     w_idx = tup[7]
                     if prev_w != -1 and w_idx != prev_w:
-                        hmm_tokens.append(-1)  # optional short pause between words
+                        hmm_tokens.append(-1)
                         token_meta.append(None)
                     hmm_tokens.append(tup[0])
                     token_meta.append((len(phrase_entries) - 1, local_i, tup))
                     prev_w = w_idx
-                # Optional pause between phrases
                 if p_idx < len(all_phrases) - 1:
                     hmm_tokens.append(-1)
                     token_meta.append(None)
@@ -298,7 +312,7 @@ def main():
             dur_s = len(y) / SR
             if dur_s < 1.2 or dur_s > 14.0:
                 continue
-            spec40, f0, voiced, mfcc39 = extract_features(y)
+            spec40, f0, voiced, mfcc39 = extract_features(y, voice=voice)
             if len(spec40) < n_mand_states + 15:
                 continue
 
